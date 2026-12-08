@@ -487,28 +487,81 @@
       state.messages.push({ sender: 'ai', en: 'I reviewed your Plant Doctor report (' + T.en.issueName + '). Hold off watering for 5 days and keep good airflow!', ar: 'اطّلعت على تقرير طبيب النبات (' + T.ar.issueName + '). وقف الري 5 أيام مع تهوية جيدة!' });
       saveState(); go('ai');
     }
-    function sendChat(text) {
-      const q = String(text).trim(); if (!q) return;
-      state.messages.push({ sender: 'user', custom: q }); aiTyping = true; render();
+    /* ---------- PlantUp AI connection (Supabase Edge Function) ---------- */
+    const SUPABASE_URL = 'https://bfnhbrzwezzovrwanwmr.supabase.co';
+    const SUPABASE_ANON_KEY = 'sb_publishable_NS0jJOWbpZ0guqin1FPLoQ_eYfe3uAY';
+    const PLANTUP_CHAT_FUNCTION = 'Chat-plant';
+
+    async function askPlantUpAI(message) {
+      const history = (state.messages || []).slice(-12).map(function (m) {
+        const content = m.custom || (state.lang === 'ar' ? m.ar : m.en) || '';
+        return { role: m.sender === 'user' ? 'user' : 'assistant', content: content };
+      });
+      const plantContext = (state.plants || []).slice(0, 20).map(function (p) {
+        return {
+          name: p.nameEn || p.nameAr || p.sci || 'Unknown plant',
+          scientificName: p.sci || '',
+          wateringEveryDays: p.waterEvery || p.watering || null,
+          location: p.roomIdx != null && t().rooms ? t().rooms[p.roomIdx] : ''
+        };
+      });
+
+      const response = await fetch(SUPABASE_URL + '/functions/v1/' + PLANTUP_CHAT_FUNCTION, {
+        method: 'POST',
+        headers: {
+          'Authorization': 'Bearer ' + SUPABASE_ANON_KEY,
+          'apikey': SUPABASE_ANON_KEY,
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({
+          message: message,
+          history: history,
+          language: state.lang,
+          plants: plantContext
+        })
+      });
+
+      const raw = await response.text();
+      let data = {};
+      try { data = raw ? JSON.parse(raw) : {}; }
+      catch (e) { throw new Error('The AI server returned an invalid response.'); }
+
+      if (!response.ok) {
+        throw new Error(data.error || data.message || ('AI request failed (' + response.status + ').'));
+      }
+      const reply = data.reply || data.answer || data.text || data.output ||
+        (data.data && (data.data.reply || data.data.answer || data.data.text));
+      if (typeof reply !== 'string' || !reply.trim()) {
+        throw new Error('The function responded, but no reply was found. Make sure Chat-plant returns { "reply": "..." }.');
+      }
+      return reply.trim();
+    }
+
+    async function sendChat(text) {
+      const q = String(text == null ? '' : text).trim();
+      if (!q || aiTyping) return;
+
+      state.messages.push({ sender: 'user', custom: q });
+      aiTyping = true;
+      saveState();
+      render();
       window.scrollTo(0, document.body.scrollHeight);
-      setTimeout(function () {
+
+      try {
+        const answer = await askPlantUpAI(q);
+        state.messages.push({ sender: 'ai', custom: answer });
+      } catch (error) {
+        console.error('PlantUp AI error:', error);
+        const errorMessage = state.lang === 'ar'
+          ? 'مش قادر أوصل لمساعد PlantUp دلوقتي. تأكد إن Edge Function باسم Chat-plant منشورة، وإنها تستقبل message وترجع reply. تفاصيل الخطأ: ' + (error.message || 'Connection error')
+          : 'I cannot reach PlantUp AI right now. Check that the Chat-plant Edge Function is deployed, accepts message, and returns reply. Error: ' + (error.message || 'Connection error');
+        state.messages.push({ sender: 'ai', custom: errorMessage });
+      } finally {
         aiTyping = false;
-        const lower = q.toLowerCase();
-        let en = 'Great question! Most houseplants thrive in bright indirect light. Always test the top 3cm of soil with your finger before watering.';
-        let ar = 'سؤال ممتاز! معظم النباتات المنزلية تفضل الإضاءة الساطعة غير المباشرة. اختبر دائماً جفاف أول 3 سم من التربة بإصبعك قبل الري.';
-        if (lower.indexOf('yellow') > -1 || q.indexOf('اصفر') > -1 || q.indexOf('تصفر') > -1) {
-          en = 'Yellowing leaves most often point to overwatering or clogged pot drainage. Let the soil dry out slightly and empty any excess water.';
-          ar = 'اصفرار الأوراق يشير غالباً إلى زيادة الري أو انسداد فتحات التصريف. اترك التربة تجف قليلاً وتخلّص من الماء الزائد.';
-        } else if (lower.indexOf('low') > -1 || q.indexOf('ضعيفة') > -1 || q.indexOf('قليلة') > -1) {
-          en = 'Golden Pothos, Snake Plant, and ZZ Plant are top champions for low-light rooms!';
-          ar = 'نبتة البوتس الذهبية، جلد النمر، ونبتة الزاميا هي الأفضل للغرف ذات الإضاءة الضعيفة!';
-        } else if (lower.indexOf('propagat') > -1 || q.indexOf('اكثار') > -1 || q.indexOf('إكثار') > -1 || q.indexOf('أكثر') > -1) {
-          en = 'To propagate Pothos: snip just below a node, place in clean water near bright light, and roots will sprout within 2 weeks!';
-          ar = 'لإكثار البوتس: قص غصناً أسفل العقدة مباشرة، وضعه في ماء نظيف بمكان مضيء وستظهر الجذور خلال أسبوعين!';
-        }
-        state.messages.push({ sender: 'ai', en: en, ar: ar }); saveState(); render();
+        saveState();
+        render();
         window.scrollTo(0, document.body.scrollHeight);
-      }, 700);
+      }
     }
 
     function nextOnboard() {
